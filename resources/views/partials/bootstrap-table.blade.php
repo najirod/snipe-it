@@ -1257,6 +1257,7 @@
                     'columns',
                     'btnAdd',
                     'btnShowArchived',
+                    'btnShowRevoked',
                     'btnShowDeleted',
                     'btnToggleCompleted',
                     'btnDue',
@@ -1831,17 +1832,30 @@
         btnAdd: {
             text: '{{ (request()->input('status') == "deleted") ? trans('admin/users/table.show_current') : trans('admin/users/table.show_deleted') }}',
             icon: 'fa fa-plus',
+            // handles bs-tables+livewire where the table lost toolbars after modal was opened.
+            event() {
+                $('#modal-create-client').modal('show');
+            },
             attributes: {
-                event() {
-                    wire:click = "$dispatch('openModal')"
-                    onclick = "$('#modal-create-client').modal('show');"
-                },
-
                 title: '{{ trans('general.create') }}',
                 class: 'btn-warning',
                 @if ($snipeSettings->shortcuts_enabled == 1)
                 accesskey: 'n'
                 @endif
+            },
+        },
+
+        {{-- Toggle between the active and revoked OAuth clients --}}
+        btnShowRevoked: {
+            text: '{{ request()->input('revoked') ? trans('general.show_current') : trans('admin/settings/mcp.show_revoked_toggle_show') }}',
+            icon: '{{ \App\Helpers\IconHelper::icon('archived') }}',
+            event() {
+                var href = '{{ route('settings.oauth.index') }}' + ('{{ request()->input('revoked') ? '' : '?revoked=1' }}') + '#oauth-clients';
+                window.location.href = href;
+            },
+            attributes: {
+                class: '{{ request()->input('revoked') ? 'btn-selected' : '' }}',
+                title: '{{ request()->input('revoked') ? trans('general.show_current') : trans('admin/settings/mcp.show_revoked_toggle_show') }}',
             },
         },
 
@@ -3599,7 +3613,7 @@
         }
 
         var esc = function (v) {
-            return $('<div/>').text(v == null ? '' : v).html();
+            return $('<div/>').text(v == null ? '' : v).html().replace(/"/g, '&quot;');
         };
 
         if (value.length === 1) {
@@ -4350,10 +4364,21 @@
         return actions;
     };
 
+    // Status pill for the Assigned tab on the consumable show page.
+    // row.status is the flat enum from the API ('consumed' / 'outstanding').
+    // Falls back to outstanding styling if the field is missing so a stale
+    // JS bundle rendering fresh API data doesn't produce an empty cell.
+    window.consumableAssignmentStatusFormatter = function (value, row) {
+        if (row.status === 'consumed') {
+            return '<span class="label label-default">{{ trans('general.consumed') }}</span>';
+        }
+        return '<span class="label label-warning">{{ trans('general.outstanding') }}</span>';
+    };
+
     // Actions column for the Assigned tab on the consumable show page.
-    // The Assigned tab only lists outstanding rows, so when the consume
-    // action isn't available the row shouldn't be here at all. Fail
-    // closed to an empty cell.
+    // Consumed rows render an empty actions cell (available_actions.consume
+    // is false on them from the API). Outstanding rows get a Mark Consumed
+    // button.
     window.consumablesConsumeActionFormatter = function (value, row) {
         if (!row.available_actions || !row.available_actions.consume) {
             return '';

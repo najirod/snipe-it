@@ -437,7 +437,11 @@ class UsersController extends Controller
     public function getRestore(User $user)
     {
 
-        $this->authorize('delete', $user);
+        $this->authorize('restore', $user);
+
+        if (! auth()->user()->can('canEditAuthFields', $user) || ! auth()->user()->can('editableOnDemo')) {
+            abort(403);
+        }
 
         if ($user->deleted_at == '') {
             return redirect()->back()->with('error', trans('general.not_deleted', ['item_type' => trans('general.user')]));
@@ -863,6 +867,9 @@ class UsersController extends Controller
      */
     public function sendPasswordReset($id)
     {
+        // `view` is deliberate. Sending a reset link does not mutate
+        // the user record, the target must click their own link to
+        // actually reset.
         $this->authorize('view', User::class);
 
         $user = User::find($id);

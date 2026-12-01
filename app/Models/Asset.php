@@ -9,6 +9,7 @@ use App\Exceptions\CheckoutNotAllowed;
 use App\Helpers\Helper;
 use App\Http\Traits\UniqueUndeletedTrait;
 use App\Models\Builders\AssetQueryBuilder;
+use App\Models\Contracts\Checkoutable;
 use App\Models\Contracts\HasCustomFields;
 use App\Models\Contracts\Importable;
 use App\Models\Traits\Acceptable;
@@ -35,12 +36,14 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
 
 /**
  * Model for Assets.
  *
  * @version v1.0
+ *
  * @property ?int $location_id
  * @property \Carbon\Carbon|string|null $next_audit_date
  * @property \Carbon\Carbon|string|null $last_audit_date
@@ -50,11 +53,17 @@ use Illuminate\Validation\Validator;
  * @property bool $requestable
  * @property Asset|Location|User|null $assigned Current checkout target. morphTo relation named `assigned` (declared on method `assignedTo()`). Eloquent resolves the dynamic property by the morphTo name arg, not the method name, so this `@property` is distinct from `@property ... $assignedTo` written by ide-helper.
  * @property Asset|Location|User|null $assignedTo Current checkout target. morphTo relation named `assigned` (declared on method `assignedTo()`). Eloquent resolves the dynamic property by the morphTo name arg, not the method name, so this `@property` is distinct from `@property ... $assigned` written by ide-helper.
+ *
  * @mixin IdeHelperAsset
  */
-class Asset extends Depreciable implements HasCustomFields, Importable
+class Asset extends Depreciable implements Checkoutable, HasCustomFields, Importable
 {
     protected $presenter = AssetPresenter::class;
+
+    public static function allowedCheckoutTargetTypes(): array
+    {
+        return [User::class, Asset::class, Location::class];
+    }
 
     // protected $with = ['model', 'adminuser', 'location', 'company'];
 
@@ -182,6 +191,24 @@ class Asset extends Depreciable implements HasCustomFields, Importable
         );
     }
 
+    /**
+     * $rules is static array syntax, so Rule::in can't be referenced
+     * at property-default time (PHP forbids method calls in property
+     * initializers). Inject the Checkoutable contract's in: list into
+     * the assigned_type rule here so HasAndValidatesCustomFields'
+     * getRules() picks it up without this model needing to override
+     * getRules() and drop the custom-field rule merge.
+     */
+    public function __construct(array $attributes = [])
+    {
+        parent::__construct($attributes);
+
+        $this->rules['assigned_type'] = array_merge(
+            $this->rules['assigned_type'] ?? [],
+            [Rule::in(static::allowedCheckoutTargetTypes())],
+        );
+    }
+
     protected $rules = [
         'model_id' => ['required', 'integer', 'exists:models,id,deleted_at,NULL', 'not_array'],
         'status_id' => ['required', 'integer', 'exists:status_labels,id'],
@@ -206,7 +233,10 @@ class Asset extends Depreciable implements HasCustomFields, Importable
         'order_number' => ['nullable', 'string', 'max:191'],
         'notes' => ['nullable', 'string', 'max:65535'],
         'assigned_to' => ['nullable', 'integer', 'required_with:assigned_type'],
-        'assigned_type' => ['nullable', 'required_with:assigned_to', 'in:'.User::class.','.Location::class.','.Asset::class],
+        // in: list is injected dynamically in getRules() from
+        // allowedCheckoutTargetTypes() so this rule can't drift from
+        // the Checkoutable contract.
+        'assigned_type' => ['nullable', 'required_with:assigned_to'],
         'requestable' => ['nullable', 'boolean'],
         'assigned_user' => ['integer', 'nullable', 'exists:users,id,deleted_at,NULL'],
         'assigned_location' => ['integer', 'nullable', 'exists:locations,id,deleted_at,NULL', 'fmcs_location'],
@@ -1198,20 +1228,17 @@ class Asset extends Depreciable implements HasCustomFields, Importable
     /**
      * Checks the asset out to the target
      *
-     * @todo The admin parameter is never used. Can probably be removed.
-     *
-     * @author [A. Gianotto] [<snipe@snipe.net>]
-     *
-     * @param  User  $admin
+     * @param  User|int|string|null  $admin  User instance or user id. The importer threads auth()->id() (now a string via User::getAuthIdentifier()) through as the id form.
      * @param  Carbon  $checkout_at
      * @param  Carbon  $expected_checkin
      * @param  string  $note
      * @param  string|null  $name
      * @return bool
-     *
-     * @since  [v3.0]
-     *
      * @return bool
+     *
+     *@since  [v3.0]
+     *
+     * @author [A. Gianotto] [<snipe@snipe.net>]
      */
     public function checkOut($target, $admin = null, $checkout_at = null, $expected_checkin = null, $note = null, $name = null, $location = null, bool $signInPlace = false)
     {
@@ -1250,9 +1277,11 @@ class Asset extends Depreciable implements HasCustomFields, Importable
         }
 
         if ($this->save()) {
-            if (is_int($admin)) {
-                $checkedOutBy = User::findOrFail($admin);
-            } elseif ($admin && get_class($admin) === User::class) {
+            // Numeric-string ids (not just ints) because auth()->id()
+            // now returns a string via User::getAuthIdentifier()
+            if (is_numeric($admin)) {
+                $checkedOutBy = User::findOrFail((int) $admin);
+            } elseif ($admin instanceof User) {
                 $checkedOutBy = $admin;
             } else {
                 $checkedOutBy = auth()->user();
@@ -1278,7 +1307,7 @@ class Asset extends Depreciable implements HasCustomFields, Importable
      * checkin_counter is incremented by the Loggable trait's event
      * listener, not here.
      *
-     * @param  User|null  $admin  Actor performing the checkin. Defaults to the authed user.
+     * @param  User|int|string|null  $admin  Actor performing the checkin. Defaults to the authed user. Accepts either a User instance or a user id (int or numeric string).
      * @param  string|null  $note  Optional checkin note recorded on the event.
      * @param  string|null  $checkin_at  Optional timestamp. Defaults to now.
      * @param  int|null  $location  Optional location override. Null keeps the rtd-reset default.
@@ -1317,21 +1346,23 @@ class Asset extends Depreciable implements HasCustomFields, Importable
             }
         }
 
-        $this->licenseseats->each(fn($seat) => $seat->update(['assigned_to' => null]));
+        $this->licenseseats->each(fn ($seat) => $seat->update(['assigned_to' => null]));
 
         CheckoutAcceptance::pending()
-            ->whereHasMorph('checkoutable', [self::class], fn(Builder $q) => $q->where('id', $this->id))
+            ->whereHasMorph('checkoutable', [self::class], fn (Builder $q) => $q->where('id', $this->id))
             ->get()
-            ->each(fn($acceptance) => $acceptance->delete());
+            ->each(fn ($acceptance) => $acceptance->delete());
 
         if ($this->save()) {
             self::where('assigned_type', self::class)
                 ->where('assigned_to', $this->id)
                 ->update(['location_id' => $this->location_id]);
 
-            if (is_int($admin)) {
-                $checkedInBy = User::findOrFail($admin);
-            } elseif ($admin && get_class($admin) === User::class) {
+            // See checkOut() above for the is_numeric + instanceof
+            // rationale around string ids from auth()->id().
+            if (is_numeric($admin)) {
+                $checkedInBy = User::findOrFail((int) $admin);
+            } elseif ($admin instanceof User) {
                 $checkedInBy = $admin;
             } else {
                 $checkedInBy = auth()->user();
@@ -1561,7 +1592,7 @@ class Asset extends Depreciable implements HasCustomFields, Importable
      */
     public function assignedType()
     {
-        return $this->assigned_type ? strtolower(class_basename($this->assigned_type)) : null;
+        return $this->assigned_type ? Helper::shortTypeName($this->assigned_type) : null;
     }
 
     /**
@@ -1773,19 +1804,22 @@ class Asset extends Depreciable implements HasCustomFields, Importable
             ->whereBetween('asset_eol_date', [$now, $end])
             ->get();
 
-        $assets_with_warranties = self::query()
+        // Chunk the assets rather than loading every row into memory at once.
+        $expired_warranties = collect();
+        self::query()
             ->where('archived', '=', '0')
             ->NotArchived()
             ->whereNull('deleted_at')
             ->whereNotNull('purchase_date')
             ->whereNotNull('warranty_months')
-            ->get();
-
-        $expired_warranties = $assets_with_warranties->filter(function ($asset) use ($now, $end) {
-            $expiration_window = Carbon::parse($asset->purchase_date)->addMonthsNoOverflow((int) $asset->warranty_months);
-
-            return $expiration_window->betweenIncluded($now, $end);
-        });
+            ->chunkById(500, function ($chunk) use ($expired_warranties, $now, $end) {
+                foreach ($chunk as $asset) {
+                    $expiration = Carbon::parse($asset->purchase_date)->addMonthsNoOverflow((int) $asset->warranty_months);
+                    if ($expiration->betweenIncluded($now, $end)) {
+                        $expired_warranties->push($asset);
+                    }
+                }
+            });
 
         return $expired_assets->concat($expired_warranties)
             ->unique('id')

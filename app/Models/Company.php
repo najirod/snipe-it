@@ -527,7 +527,7 @@ final class Company extends SnipeModel
             // per-target path, which left actors able to see users they
             // couldn't then edit. One check, one query, same logic as the list.
             if ($companyable instanceof User) {
-                return self::userIsVisibleToActor((int) auth()->id(), (int) $companyable->id);
+                return self::userIsVisibleToActor(auth()->id(), (int) $companyable->id);
             }
 
             $userCompanyIds = self::getCurrentUserCompanyIds();
@@ -836,6 +836,12 @@ final class Company extends SnipeModel
                 // Floater: null-company actor sees all items (they are unrestricted for assets/etc).
                 if ($floater) {
                     return $query;
+                }
+
+                // action_logs: route through the compound rule so the
+                // per-item-type dispatch still applies.
+                if ($query->getModel()->getTable() === 'action_logs') {
+                    return Actionlog::applyCrossCompanyScope($query, []);
                 }
 
                 return $query->whereNull($table.$column);

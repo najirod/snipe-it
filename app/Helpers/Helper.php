@@ -15,6 +15,7 @@ use App\Models\Setting;
 use App\Models\Statuslabel;
 use App\Models\User;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
@@ -26,6 +27,17 @@ use Intervention\Image\ImageManagerStatic as Image;
 
 class Helper
 {
+    /**
+     * Lowercased short-name of a model's FQCN.
+     *
+     *   Helper::shortTypeName(\App\Models\User::class)     === 'user'
+     *   Helper::shortTypeName(\App\Models\Location::class) === 'location'
+     */
+    public static function shortTypeName(string|object $classOrObject): string
+    {
+        return strtolower(class_basename($classOrObject));
+    }
+
     /**
      * This is only used for reversing the migration that updates the locale to the 5-6 letter codes from two
      * letter codes. The normal dropdowns use the autoglossonyms in the language files located
@@ -246,6 +258,26 @@ class Helper
             max($capped->count(), 1),
             1,
         );
+    }
+
+    /**
+     * Selectlist endpoints that pass an Eloquent builder straight to ->paginate()
+     * use this so the ?all=1 contract (used by the select2-checkboxes
+     * Select All button) behaves the same across every picker.
+     */
+    public static function paginateBuilderOrAll(Builder $query, int $defaultPerPage = 50, ?int $cap = null): LengthAwarePaginator
+    {
+        if (! request()->boolean('all')) {
+            return $query->paginate($defaultPerPage);
+        }
+
+        $cap ??= (int) config('app.max_unpaginated_records', 5000);
+        $clientCap = (int) request()->integer('cap', PHP_INT_MAX);
+        if ($clientCap > 0) {
+            $cap = min($cap, $clientCap);
+        }
+
+        return $query->paginate(max($cap, 1));
     }
 
     public static function parseEscapedMarkedownInline($str = null)
@@ -989,23 +1021,18 @@ class Helper
         // alias directly, which MySQL accepts but PostgreSQL rejects
         // ("column does not exist" because PG won't resolve SELECT
         // aliases in HAVING). See issue #19891.
-        //
-        // Low-stock alert fires when the "still-in-play" count drops
-        // below (min_amt + threshold). Still-in-play means not yet
-        // marked consumed, so an outstanding distribution (handed out,
-        // not yet reported used up) still counts against min_amt
-        // rather than tripping the alert. This matches the Consumable
-        // policy decision that consumed is terminal and permanent.
-        $consumablesSub = Consumable::select('id', 'name', 'qty', 'min_amt')
+
+        $consumablesSub = Consumable::select('id', 'name', 'qty', 'min_amt', 'auto_consume_on_checkout')
             ->withCount(['consumableAssignments as consumed_count' => function ($query) {
                 $query->whereNotNull('consumed_at');
             }])
+            ->withCount('consumableAssignments as checkouts_count')
             ->whereNotNull('min_amt')
             ->notArchived();
         $consumables = Consumable::query()
             ->withoutGlobalScopes()
             ->fromSub($consumablesSub, 'consumables')
-            ->whereRaw('(qty - consumed_count) < (min_amt + ?)', [$alert_threshold])
+            ->whereRaw('(qty - CASE WHEN auto_consume_on_checkout THEN checkouts_count ELSE consumed_count END) < (min_amt + ?)', [$alert_threshold])
             ->get();
 
         // Archived accessories are retired from active inventory and
@@ -1075,7 +1102,10 @@ class Helper
         $all_count = 0;
 
         foreach ($consumables as $consumable) {
-            $avail = $consumable->qty - $consumable->consumables_users_count;
+            // Match numRemaining() on the UI grid. See the subquery
+            // comment above for why the display number diverges from
+            // the trigger threshold's CASE math.
+            $avail = $consumable->qty - $consumable->checkouts_count;
             $percent = $consumable->qty > 0
                 ? number_format((($avail / $consumable->qty) * 100), 0)
                 : 100;
