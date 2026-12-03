@@ -175,7 +175,7 @@ class AssetsController extends Controller
                 'custom_fieldset',
                 'model.depreciation',
                 'supplier',
-                'externalSource',
+                'externalSources',
             ) // it might be tempting to add 'assetlog' here, but don't. It blows up update-heavy users.
             ->withCount([
                 'licenses as licenses_count',
@@ -1271,14 +1271,7 @@ class AssetsController extends Controller
             $this->authorize('delete', $asset);
 
             if ($asset->assignedTo) {
-
-                $target = $asset->assignedTo;
-                $checkin_at = date('Y-m-d H:i:s');
-                $originalValues = $asset->getRawOriginal();
-                event(new CheckoutableCheckedIn($asset, $target, auth()->user(), 'Checkin on delete', $checkin_at, $originalValues));
-                DB::table('assets')
-                    ->where('id', $asset->id)
-                    ->update(['assigned_to' => null]);
+                $asset->checkIn(auth()->user(), 'Checkin on delete');
             }
 
             $asset->delete();
