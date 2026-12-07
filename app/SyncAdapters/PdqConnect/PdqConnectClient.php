@@ -5,6 +5,7 @@ namespace App\SyncAdapters\PdqConnect;
 use App\SyncAdapters\Traits\RetriesTransientHttpErrors;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Thin wrapper around the PDQ Connect REST API. Owns auth + cursor
@@ -35,6 +36,16 @@ class PdqConnectClient
     public const DEFAULT_PAGE_SIZE = 100;
 
     public const DEFAULT_BASE_URL = 'https://app.pdq.com/api';
+
+    /**
+     * PDQ Connect pins API behavior per request via the
+     * x-pdq-api-version header. Requests without one (or with an
+     * expired value) are rejected with HTTP 400 and a message
+     * naming the accepted set.
+     *
+     * PDQ API docs: https://app.pdq.com/api-docs
+     */
+    public const API_VERSION = '2026-10-20';
 
     public function __construct(
         private readonly string $baseUrl,
@@ -107,12 +118,30 @@ class PdqConnectClient
         $query = ['page[size]' => $pageSize];
 
         while ($url !== null) {
-            $response = $this->request()
+            $httpResponse = $this->request()
                 ->get($url, $query)
-                ->throw()
-                ->json();
+                ->throw();
+
+            $response = $httpResponse->json();
 
             $data = is_array($response['data'] ?? null) ? $response['data'] : [];
+
+            // Per-page breadcrumb for diagnosing "vendor returned no
+            // records" reports.
+            $rowCount = count($data);
+            if ($rowCount === 0) {
+                Log::channel('sync-adapters')->info('pdq-connect paginate empty page', [
+                    'url' => (string) $httpResponse->effectiveUri(),
+                    'status' => $httpResponse->status(),
+                    'body_preview' => substr((string) $httpResponse->body(), 0, 500),
+                ]);
+            } else {
+                Log::channel('sync-adapters')->info('pdq-connect paginate', [
+                    'url' => (string) $httpResponse->effectiveUri(),
+                    'status' => $httpResponse->status(),
+                    'rows' => $rowCount,
+                ]);
+            }
 
             foreach ($data as $row) {
                 yield $row;
@@ -165,7 +194,8 @@ class PdqConnectClient
             ->withOptions(['allow_redirects' => false])
             ->acceptJson()
             ->timeout(30)
-            ->withToken($this->apiToken);
+            ->withToken($this->apiToken)
+            ->withHeader('x-pdq-api-version', self::API_VERSION);
 
         return $this->withTransientRetry($request);
     }
