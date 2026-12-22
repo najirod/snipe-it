@@ -52,16 +52,6 @@ class SettingsController extends Controller
     use LocksLongRunningOperation;
 
     /**
-     * Shared mutex key for backup + restore. Both operations acquire
-     * the same key so they're mutually exclusive. Restore is
-     * backup-plus-more (it optionally takes a pre-restore backup, wipes, replays),
-     * so a concurrent plain backup firing while a restore holds this
-     * lock would race the pre-restore backup write against the
-     * concurrent backup's write to the same backup disk.
-     */
-    private const BACKUP_RESTORE_LOCK = 'backup-restore:running';
-
-    /**
      * Return a view that shows some of the key settings.
      *
      * @author [A. Gianotto] [<snipe@snipe.net>]
@@ -280,6 +270,7 @@ class SettingsController extends Controller
                 'link_light_color' => ['nullable', new CssColor],
                 'link_dark_color' => ['nullable', new CssColor],
                 'nav_link_color' => ['nullable', new CssColor],
+                'custom_css' => ['nullable', 'string', new \App\Rules\SafeBrandingCss],
             ]);
 
             $setting->header_color = $request->input('header_color', '#3c8dbc');

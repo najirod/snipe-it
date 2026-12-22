@@ -18,7 +18,7 @@ use Tests\Support\CanSkipTests;
 use Tests\Support\CustomTestMacros;
 use Tests\Support\InitializesSettings;
 use Tests\Support\InteractsWithAuthentication;
-use Tests\Support\MocksLdap;
+use Tests\Support\LdapFunctionMocks;
 use Tests\Support\MySqlDatabaseSnapshot;
 use Tests\Support\SeedsShippedSyncAdapters;
 
@@ -31,7 +31,6 @@ abstract class TestCase extends BaseTestCase
     use CustomTestMacros;
     use InitializesSettings;
     use InteractsWithAuthentication;
-    use MocksLdap;
     use LazilyRefreshDatabase {
         migrateDatabases as protected migrateDatabasesUsingMigrations;
     }
@@ -80,6 +79,8 @@ abstract class TestCase extends BaseTestCase
 
     protected function setUp(): void
     {
+        LdapFunctionMocks::markTestsStarted();
+
         $this->guardAgainstMissingEnv();
 
         parent::setUp();
@@ -142,7 +143,7 @@ abstract class TestCase extends BaseTestCase
         parent::tearDown();
     }
 
-    protected function migrateDatabases(): void
+    public function migrateDatabases(): void
     {
         $connection = $this->app->make('db')->connection();
 
@@ -190,7 +191,7 @@ abstract class TestCase extends BaseTestCase
      * Operation mutexes explicitly use the file store, even when the default
      * cache driver is array. Keep those locks out of other tests and the app.
      */
-    protected function isolateFileCache(): void
+    public function isolateFileCache(): void
     {
         $path = sys_get_temp_dir().'/snipe-test-cache-'.bin2hex(random_bytes(16));
         $files = new Filesystem;
@@ -240,7 +241,7 @@ abstract class TestCase extends BaseTestCase
      * tempUploadedFile() covers. The path does not need to exist at
      * registration time (tearDown unlink is noop safe).
      */
-    protected function trackTempFile(string $path): string
+    public function trackTempFile(string $path): string
     {
         $this->uploadedTempPaths[] = $path;
 
